@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Teleprompter Recorder</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0a0a0a;
+      --surface: #141414;
+      --surface2: #1e1e1e;
+      --border: #2a2a2a;
+      --text: #f0f0f0;
+      --text-dim: #888;
+      --accent: #e63946;
+      --green: #2dc653;
+      --radius: 8px;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Top bar ── */
+    #topbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    #topbar h1 {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--text-dim);
+      margin-right: 4px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface2);
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .btn:hover:not(:disabled) { background: #2a2a2a; border-color: #444; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); font-weight: 600; }
+    .btn.primary:hover:not(:disabled) { background: #c0313d; }
+    .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+    .dot.red { color: var(--accent); }
+    .dot.green { color: var(--green); }
+
+    #rec-timer {
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      display: none;
+    }
+
+    .sep { flex: 1; }
+
+    label { font-size: 12px; color: var(--text-dim); }
+
+    select, input[type="range"] {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    input[type="range"] { padding: 0; cursor: pointer; width: 80px; accent-color: var(--accent); }
+
+    /* ── Main layout ── */
+    #main {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* ── Camera side ── */
+    #camera-wrap {
+      position: relative;
+      flex: 1;
+      background: #111;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* 16:9 letterbox frame — this is exactly what gets recorded */
+    #video-frame {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      /* fill width first; if that makes it taller than the container, height wins */
+      width: 100%;
+      max-height: 100%;
+      height: auto;
+      overflow: hidden;
+      background: #000;
+      /* visible frame boundary */
+      outline: 2px solid rgba(255, 255, 255, 0.25);
+      box-shadow: 0 0 0 1px rgba(0,0,0,0.6), 0 8px 40px rgba(0,0,0,0.6);
+    }
+
+    /* "REC FRAME" corner badge */
+    #video-frame::after {
+      content: '⬛ 16:9 frame';
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      font-size: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      color: rgba(255,255,255,0.4);
+      letter-spacing: 0.06em;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #preview {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transform: scaleX(-1);
+    }
+
+    /* ── Teleprompter overlay ── */
+    #prompter-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    #prompter-scroll {
+      width: 100%;
+      height: 100%;
+      padding: 60px 7%;
+      overflow: hidden;
+      position: relative;
+    }
+
+    #prompter-text {
+      font-size: 28px;
+      line-height: 1.55;
+      font-weight: 700;
+      color: #fff;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.95), 0 0 32px rgba(0,0,0,0.7);
+      white-space: pre-wrap;
+      word-break: break-word;
+      will-change: transform;
+    }
+
+    /* spacer so the last line scrolls fully into the readable zone */
+    #prompter-text::after {
+      content: '';
+      display: block;
+      height: 50vh;
+    }
+
+    /* fade edges */
+    #prompter-overlay::before,
+    #prompter-overlay::after {
+      content: '';
+      position: absolute;
+      left: 0; right: 0;
+      height: 90px;
+      pointer-events: none;
+      z-index: 2;
+    }
+    #prompter-overlay::before {
+      top: 0;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.9), transparent);
+    }
+    #prompter-overlay::after {
+      bottom: 0;
+      background: linear-gradient(to top, rgba(0,0,0,0.9), transparent);
+    }
+
+    /* reading guide */
+    #guide-line {
+      position: absolute;
+      left: 0; right: 0;
+      top: 38%;
+      height: 2px;
+      background: rgba(230, 57, 70, 0.55);
+      pointer-events: none;
+      display: none;
+    }
+
+    /* camera error — sits inside #video-frame */
+    #cam-error {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      color: var(--text-dim);
+      font-size: 14px;
+      text-align: center;
+      padding: 24px;
+      background: #000;
+    }
+    #cam-error .icon { font-size: 48px; }
+
+    /* ── Script panel ── */
+    #script-panel {
+      width: 340px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    #script-panel h2 {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 12px 14px 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    #script-input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.6;
+      padding: 14px;
+      resize: none;
+      outline: none;
+      font-family: inherit;
+    }
+    #script-input::placeholder { color: #555; }
+
+    #script-controls {
+      padding: 12px 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .control-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      justify-content: space-between;
+    }
+
+    .slider-val {
+      font-size: 12px;
+      color: var(--text-dim);
+      width: 30px;
+      text-align: right;
+    }
+
+    /* ── Prompter controls: Preview + Play + Stop ── */
+    #prompter-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    #btn-preview {
+      flex: 1;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 12px;
+    }
+    #btn-preview.active {
+      background: #2a2a2a;
+      border-color: #555;
+      color: var(--text-dim);
+    }
+
+    /* icon buttons */
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    #btn-play { background: var(--accent); border-color: var(--accent); }
+    #btn-play:hover:not(:disabled) { background: #c0313d; }
+    #btn-play.paused { background: #2a7a3b; border-color: #2a7a3b; }
+    #btn-play.paused:hover:not(:disabled) { background: #1f5c2c; }
+
+    #btn-stop-prompter { background: var(--surface2); border-color: var(--border); }
+    #btn-stop-prompter:hover:not(:disabled) { background: #2a2a2a; }
+
+    /* keyboard hint */
+    kbd {
+      display: inline-block;
+      padding: 2px 6px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-size: 11px;
+      font-family: inherit;
+    }
+
+    #status-bar {
+      padding: 6px 14px;
+      font-size: 11px;
+      color: var(--text-dim);
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+
+<!-- Top bar -->
+<div id="topbar">
+  <h1>Teleprompter Recorder</h1>
+
+  <button class="btn" id="btn-cam">
+    <span class="dot green"></span> Camera
+  </button>
+
+  <button class="btn primary" id="btn-record" disabled>
+    <span class="dot red"></span> Record
+  </button>
+
+  <button class="btn" id="btn-stop-rec" disabled>&#9632; Stop</button>
+
+  <span id="rec-timer">00:00</span>
+
+  <div class="sep"></div>
+
+  <label for="cam-select">Camera</label>
+  <select id="cam-select"></select>
+
+  <label for="res-select">Resolution</label>
+  <select id="res-select">
+    <option value="1920x1080">1080p</option>
+    <option value="1280x720">720p</option>
+    <option value="3840x2160">4K (if supported)</option>
+  </select>
+
+  <label><input type="checkbox" id="mirror-toggle" checked /> Mirror</label>
+  <label><input type="checkbox" id="guide-toggle" /> Guide line</label>
+</div>
+
+<!-- Main area -->
+<div id="main">
+
+  <div id="camera-wrap">
+    <div id="video-frame">
+      <video id="preview" autoplay muted playsinline></video>
+
+      <div id="prompter-overlay" style="display:none;">
+        <div id="prompter-scroll">
+          <div id="prompter-text"></div>
+        </div>
+      </div>
+
+      <div id="guide-line"></div>
+
+      <div id="cam-error">
+        <div class="icon">📷</div>
+        <div>Camera access denied or unavailable.</div>
+        <div style="font-size:12px;">Allow camera access in System Settings → Privacy → Camera, then refresh.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Script panel -->
+  <div id="script-panel">
+    <h2>Script</h2>
+    <textarea id="script-input" placeholder="Paste your script here…&#10;&#10;The text will scroll over the camera feed."></textarea>
+
+    <div id="script-controls">
+
+      <div class="control-row">
+        <label>Scroll speed</label>
+        <input type="range" id="speed-slider" min="10" max="200" value="50" />
+        <span class="slider-val" id="speed-val">50</span>
+      </div>
+
+      <div class="control-row">
+        <label>Font size</label>
+        <input type="range" id="size-slider" min="16" max="72" value="28" />
+        <span class="slider-val" id="size-val">28</span>
+      </div>
+
+      <div class="control-row">
+        <label>Overlay opacity</label>
+        <input type="range" id="opacity-slider" min="0" max="100" value="85" />
+        <span class="slider-val" id="opacity-val">85%</span>
+      </div>
+
+      <!-- Three-button prompter control -->
+      <div id="prompter-controls">
+        <!-- Big preview button -->
+        <button class="btn" id="btn-preview">👁 Preview</button>
+
+        <!-- Play / Pause icon button -->
+        <button class="btn icon-btn" id="btn-play" title="Play (Space)">&#9654;</button>
+
+        <!-- Stop icon button -->
+        <button class="btn icon-btn" id="btn-stop-prompter" disabled title="Stop prompter (S)">&#9632;</button>
+      </div>
+
+      <div style="font-size:11px; color: var(--text-dim); line-height:1.8;">
+        <kbd>Space</kbd> play/pause &nbsp;
+        <kbd>S</kbd> stop &nbsp;
+        <kbd>↑</kbd><kbd>↓</kbd> speed &nbsp;
+        <kbd>R</kbd> restart
+      </div>
+
+    </div>
+    <div id="status-bar">Click "Camera" to start, then paste your script</div>
+  </div>
+
+</div>
+
+<script>
+  // ── State ──
+  let stream = null;
+  let mediaRecorder = null;
+  let recordedChunks = [];
+  let recInterval = null;
+  let recSeconds = 0;
+
+  // prompter state: 'idle' | 'preview' | 'playing' | 'paused'
+  let prompterState = 'idle';
+  let animFrame = null;
+  let scrollY = 0;
+  let lastTs = null;
+  let speed = 50;
+  let fontSize = 28;
+
+  // ── Elements ──
+  const preview          = document.getElementById('preview');
+  const btnCam           = document.getElementById('btn-cam');
+  const btnRecord        = document.getElementById('btn-record');
+  const btnStopRec       = document.getElementById('btn-stop-rec');
+  const recTimer         = document.getElementById('rec-timer');
+  const camSelect        = document.getElementById('cam-select');
+  const resSelect        = document.getElementById('res-select');
+  const mirrorToggle     = document.getElementById('mirror-toggle');
+  const guideToggle      = document.getElementById('guide-toggle');
+  const guideLine        = document.getElementById('guide-line');
+  const scriptInput      = document.getElementById('script-input');
+  const speedSlider      = document.getElementById('speed-slider');
+  const speedVal         = document.getElementById('speed-val');
+  const sizeSlider       = document.getElementById('size-slider');
+  const sizeVal          = document.getElementById('size-val');
+  const opacitySlider    = document.getElementById('opacity-slider');
+  const opacityVal       = document.getElementById('opacity-val');
+  const prompterOverlay  = document.getElementById('prompter-overlay');
+  const prompterText     = document.getElementById('prompter-text');
+  const prompterScroll   = document.getElementById('prompter-scroll');
+  const btnPreview       = document.getElementById('btn-preview');
+  const btnPlay          = document.getElementById('btn-play');
+  const btnStopPrompter  = document.getElementById('btn-stop-prompter');
+  const statusBar        = document.getElementById('status-bar');
+  const camError         = document.getElementById('cam-error');
+
+  // ── Camera ──
+  async function enumerateCams() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === 'videoinput');
+      camSelect.innerHTML = '';
+      cams.forEach((c, i) => {
+        const opt = document.createElement('option');
+        opt.value = c.deviceId;
+        opt.textContent = c.label || `Camera ${i + 1}`;
+        camSelect.appendChild(opt);
+      });
+    } catch(e) {}
+  }
+
+  async function startCamera() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    const [w, h] = resSelect.value.split('x').map(Number);
+    const deviceId = camSelect.value;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: deviceId ? { ideal: deviceId } : undefined, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } },
+        audio: true
+      });
+      preview.srcObject = stream;
+      camError.style.display = 'none';
+      btnRecord.disabled = false;
+      btnCam.innerHTML = '<span class="dot green"></span> Camera on';
+      const s = stream.getVideoTracks()[0].getSettings();
+      setStatus(`Camera ready — ${s.width}×${s.height}`);
+      await enumerateCams();
+    } catch(err) {
+      camError.style.display = 'flex';
+      setStatus('Camera error: ' + err.message);
+    }
+  }
+
+  btnCam.addEventListener('click', startCamera);
+  camSelect.addEventListener('change', () => { if (stream) startCamera(); });
+  resSelect.addEventListener('change', () => { if (stream) startCamera(); });
+  mirrorToggle.addEventListener('change', () => {
+    preview.style.transform = mirrorToggle.checked ? 'scaleX(-1)' : 'none';
+  });
+  guideToggle.addEventListener('change', () => {
+    guideLine.style.display = guideToggle.checked ? 'block' : 'none';
+  });
+
+  // ── Recording ──
+  function pickMimeType() {
+    const types = ['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=h264','video/webm;codecs=vp9','video/webm'];
+    return types.find(t => MediaRecorder.isTypeSupported(t)) || '';
+  }
+
+  btnRecord.addEventListener('click', () => {
+    if (!stream) return;
+    recordedChunks = [];
+    recSeconds = 0;
+    recTimer.style.display = 'inline';
+    recTimer.textContent = '00:00';
+    const mimeType = pickMimeType();
+    try { mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : {}); }
+    catch(e) { mediaRecorder = new MediaRecorder(stream); }
+    mediaRecorder.ondataavailable = e => { if (e.data?.size > 0) recordedChunks.push(e.data); };
+    mediaRecorder.onstop = saveRecording;
+    mediaRecorder.start(100);
+    recInterval = setInterval(() => {
+      recSeconds++;
+      recTimer.textContent = `${pad(Math.floor(recSeconds/60))}:${pad(recSeconds%60)}`;
+    }, 1000);
+    btnRecord.disabled = true;
+    btnStopRec.disabled = false;
+    setStatus('Recording…');
+  });
+
+  btnStopRec.addEventListener('click', () => {
+    if (mediaRecorder?.state !== 'inactive') mediaRecorder.stop();
+    clearInterval(recInterval);
+    recTimer.style.display = 'none';
+    btnRecord.disabled = false;
+    btnStopRec.disabled = true;
+    setStatus('Saving…');
+  });
+
+  function saveRecording() {
+    if (!recordedChunks.length) return;
+    const mimeType = mediaRecorder.mimeType || 'video/webm';
+    const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(recordedChunks, { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const ts = new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+    a.href = url; a.download = `interview-${ts}.${ext}`; a.click();
+    URL.revokeObjectURL(url);
+    setStatus(`Saved: interview-${ts}.${ext} (${mimeType})`);
+  }
+
+  // ── Teleprompter core ──
+  // Uses CSS translateY — works even with overflow:hidden.
+
+  function loadScript() {
+    const text = scriptInput.value.trim();
+    if (!text) return false;
+    prompterText.textContent = text;
+    prompterText.style.fontSize = fontSize + 'px';
+    prompterText.style.transform = 'translateY(0px)';
+    return true;
+  }
+
+  function maxScroll() {
+    // text height includes the ::after spacer, so last line stops well above the bottom
+    const textH = prompterText.getBoundingClientRect().height;
+    const wrapH = prompterScroll.getBoundingClientRect().height;
+    return Math.max(0, textH - wrapH);
+  }
+
+  function loop(ts) {
+    if (prompterState !== 'playing') return;
+    if (lastTs === null) { lastTs = ts; animFrame = requestAnimationFrame(loop); return; }
+
+    const delta = Math.min(ts - lastTs, 100);
+    lastTs = ts;
+    scrollY += (speed * 0.5) * (delta / 1000);
+
+    const max = maxScroll();
+    // Only clamp/stop once the text has had a chance to render (max > 0)
+    if (max > 0 && scrollY >= max) {
+      scrollY = max;
+      prompterText.style.transform = `translateY(${-scrollY}px)`;
+      // stay visible — just pause at the end
+      setPrompterState('paused');
+      setStatus('Script finished — click ■ Stop to reset');
+      return;
+    }
+
+    prompterText.style.transform = `translateY(${-scrollY}px)`;
+    animFrame = requestAnimationFrame(loop);
+  }
+
+  // ── State machine ──
+  // States: idle → preview → playing → paused → idle
+  //                        ↑_____________________|
+
+  function setPrompterState(next) {
+    if (animFrame) { cancelAnimationFrame(animFrame); animFrame = null; }
+    prompterState = next;
+
+    // overlay visibility
+    prompterOverlay.style.display = (next === 'idle') ? 'none' : 'flex';
+
+    // button appearances
+    const playing = (next === 'playing');
+    const active  = (next !== 'idle');
+
+    btnPreview.textContent = active ? '✕ Hide' : '👁 Preview';
+    btnPreview.classList.toggle('active', active);
+
+    // play button: ▶ when idle/paused/preview, ⏸ when playing
+    btnPlay.innerHTML = playing ? '&#9646;&#9646;' : '&#9654;';
+    btnPlay.classList.toggle('paused', playing);
+    btnPlay.title = playing ? 'Pause (Space)' : 'Play (Space)';
+
+    btnStopPrompter.disabled = !active;
+
+    if (next === 'playing') {
+      lastTs = null;
+      animFrame = requestAnimationFrame(loop);
+    }
+  }
+
+  // ── Button handlers ──
+
+  btnPreview.addEventListener('click', () => {
+    if (prompterState !== 'idle') {
+      // hide everything → back to idle
+      scrollY = 0;
+      setPrompterState('idle');
+      setStatus('Prompter hidden');
+      return;
+    }
+    if (!loadScript()) { setStatus('Paste a script first.'); return; }
+    setPrompterState('preview');
+    setStatus('Preview — click ▶ to start scrolling');
+  });
+
+  btnPlay.addEventListener('click', () => {
+    if (prompterState === 'idle') {
+      // play directly — load script, reset scroll, start
+      if (!loadScript()) { setStatus('Paste a script first.'); return; }
+      scrollY = 0;
+      prompterText.style.transform = 'translateY(0px)';
+      setPrompterState('playing');
+      setStatus('Scrolling — Space to pause · S to stop · ↑↓ speed · R restart');
+    } else if (prompterState === 'preview') {
+      // play from preview — don't reset scroll position
+      setPrompterState('playing');
+      setStatus('Scrolling — Space to pause · S to stop · ↑↓ speed · R restart');
+    } else if (prompterState === 'playing') {
+      setPrompterState('paused');
+      setStatus('Paused — Space to resume');
+    } else if (prompterState === 'paused') {
+      setPrompterState('playing');
+      setStatus('Resumed');
+    }
+  });
+
+  btnStopPrompter.addEventListener('click', () => {
+    scrollY = 0;
+    prompterText.style.transform = 'translateY(0px)';
+    setPrompterState('idle');
+    setStatus('Stopped');
+  });
+
+  // ── Sliders ──
+  speedSlider.addEventListener('input', () => {
+    speed = parseInt(speedSlider.value);
+    speedVal.textContent = speed;
+  });
+
+  sizeSlider.addEventListener('input', () => {
+    fontSize = parseInt(sizeSlider.value);
+    sizeVal.textContent = fontSize;
+    prompterText.style.fontSize = fontSize + 'px';
+  });
+
+  opacitySlider.addEventListener('input', () => {
+    const v = parseInt(opacitySlider.value) / 100;
+    opacityVal.textContent = Math.round(v * 100) + '%';
+    prompterText.style.textShadow = `0 2px 10px rgba(0,0,0,${v}), 0 0 36px rgba(0,0,0,${v * 0.7})`;
+  });
+
+  // ── Keyboard ──
+  document.addEventListener('keydown', e => {
+    if (document.activeElement === scriptInput) return;
+    switch(e.code) {
+      case 'Space':
+        e.preventDefault();
+        btnPlay.click();
+        break;
+      case 'KeyS':
+        if (prompterState !== 'idle') btnStopPrompter.click();
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        speed = Math.min(200, speed + 10);
+        speedSlider.value = speed; speedVal.textContent = speed;
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        speed = Math.max(10, speed - 10);
+        speedSlider.value = speed; speedVal.textContent = speed;
+        break;
+      case 'KeyR':
+        if (prompterState !== 'idle') {
+          scrollY = 0;
+          prompterText.style.transform = 'translateY(0px)';
+          if (prompterState !== 'playing') {
+            setPrompterState('playing');
+          }
+          setStatus('Restarted');
+        }
+        break;
+    }
+  });
+
+  // ── Utility ──
+  function setStatus(msg) { statusBar.textContent = msg; }
+  function pad(n) { return String(n).padStart(2,'0'); }
+
+  // ── Init ──
+  enumerateCams();
+</script>
+</body>
+</html>
