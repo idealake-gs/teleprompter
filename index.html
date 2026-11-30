@@ -498,6 +498,9 @@
   let recInterval = null;
   let recSeconds = 0;
 
+  // frame orientation: 'landscape' | 'portrait'
+  let orientation = 'landscape';
+
   // prompter state: 'idle' | 'preview' | 'playing' | 'paused'
   let prompterState = 'idle';
   let animFrame = null;
@@ -580,10 +583,49 @@
     guideLine.style.display = guideToggle.checked ? 'block' : 'none';
   });
 
-  // ── Recording ──
+  // ── Recording (canvas-based so crop matches the selected frame) ──
+  const recordCanvas = document.createElement('canvas');
+  const recordCtx    = recordCanvas.getContext('2d');
+  let   canvasRafId  = null;
+
   function pickMimeType() {
     const types = ['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=h264','video/webm;codecs=vp9','video/webm'];
     return types.find(t => MediaRecorder.isTypeSupported(t)) || '';
+  }
+
+  function startCanvasDraw() {
+    const settings = stream.getVideoTracks()[0].getSettings();
+    const camW = settings.width  || 1920;
+    const camH = settings.height || 1080;
+
+    if (orientation === 'portrait') {
+      // 9:16 centre-crop from the camera's 16:9 frame
+      const outW = Math.round(camH * 9 / 16);
+      const outH = camH;
+      recordCanvas.width  = outW;
+      recordCanvas.height = outH;
+      const srcX = Math.round((camW - outW) / 2);
+
+      function draw() {
+        recordCtx.drawImage(preview, srcX, 0, outW, camH, 0, 0, outW, outH);
+        canvasRafId = requestAnimationFrame(draw);
+      }
+      draw();
+    } else {
+      // 16:9 — full camera frame
+      recordCanvas.width  = camW;
+      recordCanvas.height = camH;
+
+      function draw() {
+        recordCtx.drawImage(preview, 0, 0, camW, camH);
+        canvasRafId = requestAnimationFrame(draw);
+      }
+      draw();
+    }
+  }
+
+  function stopCanvasDraw() {
+    if (canvasRafId) { cancelAnimationFrame(canvasRafId); canvasRafId = null; }
   }
 
   btnRecord.addEventListener('click', () => {
@@ -592,23 +634,37 @@
     recSeconds = 0;
     recTimer.style.display = 'inline';
     recTimer.textContent = '00:00';
+
+    // Draw camera → canvas (cropped to orientation)
+    startCanvasDraw();
+
+    // Build a stream from canvas + original audio track
+    const fps = 30;
+    const canvasVideoStream = recordCanvas.captureStream(fps);
+    const audioTracks = stream.getAudioTracks();
+    audioTracks.forEach(t => canvasVideoStream.addTrack(t));
+
     const mimeType = pickMimeType();
-    try { mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : {}); }
-    catch(e) { mediaRecorder = new MediaRecorder(stream); }
+    try { mediaRecorder = new MediaRecorder(canvasVideoStream, mimeType ? { mimeType } : {}); }
+    catch(e) { mediaRecorder = new MediaRecorder(canvasVideoStream); }
+
     mediaRecorder.ondataavailable = e => { if (e.data?.size > 0) recordedChunks.push(e.data); };
     mediaRecorder.onstop = saveRecording;
     mediaRecorder.start(100);
+
     recInterval = setInterval(() => {
       recSeconds++;
       recTimer.textContent = `${pad(Math.floor(recSeconds/60))}:${pad(recSeconds%60)}`;
     }, 1000);
+
     btnRecord.disabled = true;
     btnStopRec.disabled = false;
-    setStatus('Recording…');
+    setStatus(`Recording (${orientation === 'portrait' ? '9:16' : '16:9'})…`);
   });
 
   btnStopRec.addEventListener('click', () => {
     if (mediaRecorder?.state !== 'inactive') mediaRecorder.stop();
+    stopCanvasDraw();
     clearInterval(recInterval);
     recTimer.style.display = 'none';
     btnRecord.disabled = false;
@@ -624,9 +680,10 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const ts = new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
-    a.href = url; a.download = `interview-${ts}.${ext}`; a.click();
+    const orient = orientation === 'portrait' ? '-portrait' : '';
+    a.href = url; a.download = `interview${orient}-${ts}.${ext}`; a.click();
     URL.revokeObjectURL(url);
-    setStatus(`Saved: interview-${ts}.${ext} (${mimeType})`);
+    setStatus(`Saved: interview${orient}-${ts}.${ext} (${recordCanvas.width}×${recordCanvas.height})`);
   }
 
   // ── Teleprompter core ──
@@ -803,9 +860,9 @@
   const btnPortrait      = document.getElementById('frame-portrait');
 
   function setOrientation(mode) {
+    orientation = mode;
     if (mode === 'portrait') {
       videoFrame.style.aspectRatio = '9 / 16';
-      // in portrait: constrain by height so it doesn't overflow vertically
       videoFrame.style.width = 'auto';
       videoFrame.style.height = '100%';
       videoFrame.style.maxWidth = '100%';
