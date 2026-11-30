@@ -638,11 +638,12 @@
     // Draw camera → canvas (cropped to orientation)
     startCanvasDraw();
 
-    // Build a stream from canvas + original audio track
+    // Combine canvas video track + original audio track into a fresh MediaStream
     const fps = 30;
-    const canvasVideoStream = recordCanvas.captureStream(fps);
-    const audioTracks = stream.getAudioTracks();
-    audioTracks.forEach(t => canvasVideoStream.addTrack(t));
+    const videoTrack = recordCanvas.captureStream(fps).getVideoTracks()[0];
+    const audioTrack = stream.getAudioTracks()[0];
+    const tracks = audioTrack ? [videoTrack, audioTrack] : [videoTrack];
+    const canvasVideoStream = new MediaStream(tracks);
 
     const mimeType = pickMimeType();
     try { mediaRecorder = new MediaRecorder(canvasVideoStream, mimeType ? { mimeType } : {}); }
