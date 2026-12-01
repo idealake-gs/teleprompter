@@ -185,12 +185,22 @@
       overflow: hidden;
     }
 
+    /* text zone: top half only */
     #prompter-scroll {
       width: 100%;
-      height: 100%;
-      padding: 60px 7%;
+      height: 50%;
+      padding: 20px 7% 0;
       overflow: hidden;
       position: relative;
+      /* fade-out at the bottom so text dissolves into the background */
+      -webkit-mask-image: linear-gradient(to bottom,
+        black 0%,
+        black 55%,
+        transparent 100%);
+      mask-image: linear-gradient(to bottom,
+        black 0%,
+        black 55%,
+        transparent 100%);
     }
 
     #prompter-text {
@@ -204,30 +214,22 @@
       will-change: transform;
     }
 
-    /* spacer so the last line scrolls fully into the readable zone */
+    /* spacer so the last line scrolls up into the readable zone */
     #prompter-text::after {
       content: '';
       display: block;
-      height: 50vh;
+      height: 100%;
     }
 
-    /* fade edges */
-    #prompter-overlay::before,
-    #prompter-overlay::after {
+    /* subtle top-entry fade */
+    #prompter-overlay::before {
       content: '';
       position: absolute;
-      left: 0; right: 0;
-      height: 90px;
+      top: 0; left: 0; right: 0;
+      height: 40px;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent);
       pointer-events: none;
       z-index: 2;
-    }
-    #prompter-overlay::before {
-      top: 0;
-      background: linear-gradient(to bottom, rgba(0,0,0,0.9), transparent);
-    }
-    #prompter-overlay::after {
-      bottom: 0;
-      background: linear-gradient(to top, rgba(0,0,0,0.9), transparent);
     }
 
     /* reading guide */
@@ -480,7 +482,7 @@
       <div style="font-size:11px; color: var(--text-dim); line-height:1.8;">
         <kbd>Space</kbd> play/pause &nbsp;
         <kbd>S</kbd> stop &nbsp;
-        <kbd>↑</kbd><kbd>↓</kbd> speed &nbsp;
+        <kbd>↑</kbd><kbd>↓</kbd> scroll &nbsp;
         <kbd>R</kbd> restart
       </div>
 
@@ -572,6 +574,14 @@
       setStatus('Camera error: ' + err.message);
     }
   }
+
+  // Live script sync — update prompter text as user types (when overlay is visible)
+  scriptInput.addEventListener('input', () => {
+    if (prompterState !== 'idle') {
+      const text = scriptInput.value.trim();
+      prompterText.textContent = text ? '\n\n\n\n' + text : '';
+    }
+  });
 
   btnCam.addEventListener('click', startCamera);
   camSelect.addEventListener('change', () => { if (stream) startCamera(); });
@@ -693,17 +703,18 @@
   function loadScript() {
     const text = scriptInput.value.trim();
     if (!text) return false;
-    prompterText.textContent = text;
+    prompterText.textContent = '\n\n\n\n' + text;
     prompterText.style.fontSize = fontSize + 'px';
     prompterText.style.transform = 'translateY(0px)';
     return true;
   }
 
   function maxScroll() {
-    // text height includes the ::after spacer, so last line stops well above the bottom
     const textH = prompterText.getBoundingClientRect().height;
     const wrapH = prompterScroll.getBoundingClientRect().height;
-    return Math.max(0, textH - wrapH);
+    // Stop when the last line is 30% from the top of the container (well inside
+    // the opaque zone of the mask, which fades only below 55%).
+    return Math.max(0, textH - wrapH * 0.3);
   }
 
   function loop(ts) {
@@ -799,8 +810,8 @@
   btnStopPrompter.addEventListener('click', () => {
     scrollY = 0;
     prompterText.style.transform = 'translateY(0px)';
-    setPrompterState('idle');
-    setStatus('Stopped');
+    setPrompterState('preview');
+    setStatus('Reset to start — click ▶ to play');
   });
 
   // ── Sliders ──
@@ -830,17 +841,21 @@
         btnPlay.click();
         break;
       case 'KeyS':
-        if (prompterState !== 'idle') btnStopPrompter.click();
+        if (prompterState === 'playing' || prompterState === 'paused') btnStopPrompter.click();
         break;
       case 'ArrowUp':
         e.preventDefault();
-        speed = Math.min(200, speed + 10);
-        speedSlider.value = speed; speedVal.textContent = speed;
+        if (prompterState !== 'idle') {
+          scrollY = Math.max(0, scrollY - 80);
+          prompterText.style.transform = `translateY(${-scrollY}px)`;
+        }
         break;
       case 'ArrowDown':
         e.preventDefault();
-        speed = Math.max(10, speed - 10);
-        speedSlider.value = speed; speedVal.textContent = speed;
+        if (prompterState !== 'idle') {
+          scrollY = Math.min(maxScroll(), scrollY + 80);
+          prompterText.style.transform = `translateY(${-scrollY}px)`;
+        }
         break;
       case 'KeyR':
         if (prompterState !== 'idle') {
